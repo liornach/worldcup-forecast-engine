@@ -1,0 +1,9 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - WORLDCUP_ENGINE_DB_URL=sqlite:///data/worldcup_engine.db

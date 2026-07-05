@@ -1,0 +1,23 @@
+date,competition,season,home_team,away_team,home_goals,away_goals,neutral_site
+2017-06-01,Friendly,2017,France,Australia,2,0,false
+2017-06-04,Friendly,2017,Argentina,Mexico,1,1,true
+2017-06-08,Friendly,2017,Brazil,Japan,3,1,true
+2017-06-12,Friendly,2017,Germany,Canada,2,0,false
+2018-06-15,World Cup,2018,France,Germany,1,1,true
+2018-06-16,World Cup,2018,Argentina,Brazil,0,2,true
+2018-06-22,World Cup,2018,France,Mexico,2,1,true
+2018-06-23,World Cup,2018,Germany,Japan,1,0,true
+2018-06-29,World Cup,2018,Brazil,France,1,2,true
+2018-06-30,World Cup,2018,Germany,Argentina,1,1,true
+2019-07-01,Copa America,2019,Brazil,Argentina,2,0,true
+2020-10-10,Nations League,2020,France,Germany,1,0,false
+2021-06-18,Euro,2021,Germany,France,1,1,true
+2021-07-10,Copa America,2021,Argentina,Brazil,1,0,true
+2022-06-01,Friendly,2022,France,Japan,3,0,false
+2022-06-04,Friendly,2022,Argentina,Australia,2,0,true
+2022-11-22,World Cup,2022,Argentina,Australia,2,1,true
+2022-11-23,World Cup,2022,France,Japan,2,0,true
+2022-11-27,World Cup,2022,Brazil,Germany,1,0,true
+2022-12-01,World Cup,2022,France,Brazil,1,1,true
+2022-12-05,World Cup,2022,Argentina,Germany,2,1,true
+2022-12-18,World Cup,2022,France,Argentina,2,2,true
