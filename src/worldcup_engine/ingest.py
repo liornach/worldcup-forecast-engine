@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 import pandas as pd
 from sqlalchemy import select
@@ -25,6 +26,24 @@ REQUIRED_COLUMNS = {
     "neutral_site",
 }
 
+MARTJ42_RESULTS_URL = (
+    "https://cdn.jsdelivr.net/gh/martj42/international_results@master/results.csv"
+)
+MARTJ42_RESULTS_FALLBACK_URLS = (
+    MARTJ42_RESULTS_URL,
+    "https://raw.githubusercontent.com/martj42/international_results/master/results.csv"
+)
+REAL_MATCHES_PATH = Path("data/international_results.csv")
+MARTJ42_COLUMNS = {
+    "date",
+    "home_team",
+    "away_team",
+    "home_score",
+    "away_score",
+    "tournament",
+    "neutral",
+}
+
 
 @dataclass(frozen=True)
 class IngestSummary:
@@ -34,10 +53,73 @@ class IngestSummary:
     validation_errors: list[str]
 
 
+@dataclass(frozen=True)
+class DownloadSummary:
+    url: str
+    output_path: Path
+    bytes_written: int
+
+
 def normalize_team_name(value: object) -> str:
     if value is None or pd.isna(value):
         return ""
     return " ".join(str(value).strip().split()).title()
+
+
+def download_real_results_csv(
+    output_path: Path = REAL_MATCHES_PATH,
+    url: str = MARTJ42_RESULTS_URL,
+) -> DownloadSummary:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    urls = (url,) if url != MARTJ42_RESULTS_URL else MARTJ42_RESULTS_FALLBACK_URLS
+    last_error: Exception | None = None
+    content: bytes | None = None
+    used_url = url
+    for candidate_url in urls:
+        try:
+            request = Request(candidate_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urlopen(request, timeout=60) as response:
+                content = response.read()
+            used_url = candidate_url
+            break
+        except Exception as exc:
+            last_error = exc
+    if content is None:
+        raise RuntimeError(f"Could not download real results CSV: {last_error}")
+    output_path.write_bytes(content)
+    return DownloadSummary(url=used_url, output_path=output_path, bytes_written=len(content))
+
+
+def ensure_real_results_csv(output_path: Path = REAL_MATCHES_PATH) -> Path | None:
+    if output_path.exists():
+        return output_path
+    try:
+        download_real_results_csv(output_path)
+    except Exception:
+        return None
+    return output_path
+
+
+def normalize_input_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    if REQUIRED_COLUMNS.issubset(df.columns):
+        return df
+    if MARTJ42_COLUMNS.issubset(df.columns):
+        normalized = pd.DataFrame(
+            {
+                "date": df["date"],
+                "competition": df["tournament"],
+                "season": pd.to_datetime(df["date"], errors="coerce")
+                .dt.year.astype("Int64")
+                .astype(str),
+                "home_team": df["home_team"],
+                "away_team": df["away_team"],
+                "home_goals": df["home_score"],
+                "away_goals": df["away_score"],
+                "neutral_site": df["neutral"],
+            }
+        )
+        return normalized
+    return df
 
 
 def parse_bool(value: object) -> bool:
@@ -91,7 +173,7 @@ def ingest_csv(
     config: EngineConfig,
     rebuild_rating_history: bool = True,
 ) -> IngestSummary:
-    df = pd.read_csv(csv_path)
+    df = normalize_input_dataframe(pd.read_csv(csv_path))
     missing_columns = REQUIRED_COLUMNS - set(df.columns)
     if missing_columns:
         raise ValueError(f"Missing required columns: {', '.join(sorted(missing_columns))}")
@@ -100,6 +182,21 @@ def ingest_csv(
     inserted = 0
     duplicates = 0
     errors: list[str] = []
+    batch_size = 1000
+    team_cache = {team.name: team for team in session.scalars(select(Team)).all()}
+    existing_keys = {
+        (
+            match.date,
+            match.competition,
+            match.season,
+            match.home_team_id,
+            match.away_team_id,
+            match.home_goals,
+            match.away_goals,
+            match.neutral_site,
+        )
+        for match in session.scalars(select(Match)).all()
+    }
 
     for index, row in df.iterrows():
         row_number = index + 2
@@ -123,10 +220,16 @@ def ingest_csv(
                 raise ValueError("competition and season are required")
             neutral_site = parse_bool(row["neutral_site"])
 
-            home_team = get_or_create_team(session, home_team_name)
-            away_team = get_or_create_team(session, away_team_name)
-            if _match_exists(
-                session,
+            home_team = team_cache.get(home_team_name)
+            if not home_team:
+                home_team = get_or_create_team(session, home_team_name)
+                team_cache[home_team_name] = home_team
+            away_team = team_cache.get(away_team_name)
+            if not away_team:
+                away_team = get_or_create_team(session, away_team_name)
+                team_cache[away_team_name] = away_team
+
+            match_key = (
                 match_date,
                 competition,
                 season,
@@ -135,7 +238,8 @@ def ingest_csv(
                 home_goals,
                 away_goals,
                 neutral_site,
-            ):
+            )
+            if match_key in existing_keys:
                 duplicates += 1
                 continue
 
@@ -152,8 +256,13 @@ def ingest_csv(
                 )
             )
             session.flush()
+            existing_keys.add(match_key)
             inserted += 1
-        except (ValueError, TypeError, IntegrityError) as exc:
+            if inserted % batch_size == 0:
+                session.commit()
+        except (ValueError, TypeError) as exc:
+            errors.append(f"row {row_number}: {exc}")
+        except IntegrityError as exc:
             session.rollback()
             errors.append(f"row {row_number}: {exc}")
 

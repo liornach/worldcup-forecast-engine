@@ -28,6 +28,7 @@ dist/
 *.db-*
 data/*.db
 data/*.db-*
+data/international_results.csv
 
 # Editor and OS files
 .DS_Store

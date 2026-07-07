@@ -5,5 +5,10 @@ services:
       - "8000:8000"
     volumes:
       - ./data:/app/data
+      - ./src:/app/src
     environment:
       - WORLDCUP_ENGINE_DB_URL=sqlite:///data/worldcup_engine.db
+      - WORLDCUP_ENGINE_TIMEZONE=Africa/Cairo
+      - PYTHONPATH=/app/src
+      - PYTHONDONTWRITEBYTECODE=1
+    command: uvicorn worldcup_engine.api:app --host 0.0.0.0 --port 8000 --reload

@@ -14,6 +14,9 @@ class EngineConfig:
     elo_goal_scale: float = 0.0028
     recent_match_count: int = 8
     recent_goal_weight: float = 0.25
+    attack_defense_weight: float = 0.45
+    tempo_weight: float = 0.15
+    goal_shrinkage_matches: float = 10.0
     max_goals: int = 5
 
 

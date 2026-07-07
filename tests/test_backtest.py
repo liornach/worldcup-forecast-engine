@@ -4,6 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from worldcup_engine.backtest import run_backtest
+from worldcup_engine.backtest import competition_matches
 from worldcup_engine.config import EngineConfig
 from worldcup_engine.models import Base, Match, Team
 
@@ -55,4 +56,9 @@ def test_backtesting_does_not_use_future_matches() -> None:
         )
 
     assert summary.matches_tested == 2
-    assert summary.accuracy == 0.5
+    assert summary.accuracy == 0.0
+
+
+def test_world_cup_competition_alias_matches_fifa_world_cup() -> None:
+    assert competition_matches("FIFA World Cup", "World Cup")
+    assert not competition_matches("FIFA World Cup qualification", "World Cup")

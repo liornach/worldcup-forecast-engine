@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime
+from os import getenv
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -11,29 +14,50 @@ from sqlalchemy.orm import Session
 from worldcup_engine.backtest import run_backtest
 from worldcup_engine.config import get_config
 from worldcup_engine.db import SessionLocal, engine, get_session, init_db
-from worldcup_engine.ingest import ingest_csv, normalize_team_name
+from worldcup_engine.fixtures import (
+    Fixture,
+    fetch_upcoming_world_cup_fixtures,
+    fetch_world_cup_fixture_summary,
+)
+from worldcup_engine.ingest import ensure_real_results_csv, ingest_csv, normalize_team_name
 from worldcup_engine.models import BacktestResult, BacktestRun, Match, Team, TeamRating
 from worldcup_engine.predict import latest_rating, predict_match
 
 
-def seed_sample_data_if_empty() -> None:
+def seed_data_if_empty() -> None:
     init_db(engine)
-    sample_path = Path("data/sample_matches.csv")
-    if not sample_path.exists():
-        return
     with SessionLocal() as session:
         match_count = session.scalar(select(func.count(Match.id))) or 0
-        if match_count == 0:
-            ingest_csv(session, sample_path, get_config())
+        if match_count != 0:
+            return
+        real_path = ensure_real_results_csv()
+        seed_path = real_path or Path("data/sample_matches.csv")
+        if seed_path.exists():
+            ingest_csv(session, seed_path, get_config())
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    seed_sample_data_if_empty()
+    seed_data_if_empty()
     yield
 
 
 app = FastAPI(title="World Cup Forecast Engine", lifespan=lifespan)
+
+
+def fixture_to_dict(fixture: Fixture) -> dict[str, object]:
+    return {
+        "date": fixture.date.isoformat(),
+        "home_team": fixture.home_team,
+        "away_team": fixture.away_team,
+        "home_abbr": fixture.home_abbr,
+        "away_abbr": fixture.away_abbr,
+        "kickoff": fixture.kickoff,
+        "status": fixture.status,
+        "score": fixture.score,
+        "venue": fixture.venue,
+        "source": fixture.source,
+    }
 
 
 @app.get("/", include_in_schema=False)
@@ -223,11 +247,11 @@ def gui() -> HTMLResponse:
             <div class="form-grid">
               <div>
                 <label for="home">Home team</label>
-                <input id="home" name="home" value="France" autocomplete="off">
+                <input id="home" name="home" value="France" list="team-options" autocomplete="off" placeholder="Type or select a team">
               </div>
               <div>
                 <label for="away">Away team</label>
-                <input id="away" name="away" value="Argentina" autocomplete="off">
+                <input id="away" name="away" value="Argentina" list="team-options" autocomplete="off" placeholder="Type or select a team">
               </div>
               <div>
                 <label for="competition">Competition</label>
@@ -241,6 +265,7 @@ def gui() -> HTMLResponse:
             <div class="actions">
               <button type="submit">Predict</button>
             </div>
+            <datalist id="team-options"></datalist>
           </form>
           <div id="prediction" class="muted" style="margin-top:16px;">Submit a matchup to see probabilities and scorelines.</div>
         </section>
@@ -249,7 +274,7 @@ def gui() -> HTMLResponse:
           <div class="form-grid">
             <div>
               <label for="backtest-competition">Competition</label>
-              <input id="backtest-competition" value="World Cup" autocomplete="off">
+              <input id="backtest-competition" value="FIFA World Cup" autocomplete="off">
             </div>
             <div class="actions" style="align-items:end; margin-top:22px;">
               <button id="run-backtest" type="button">Run Backtest</button>
@@ -257,6 +282,13 @@ def gui() -> HTMLResponse:
             </div>
           </div>
           <div id="backtest-result" class="muted" style="margin-top:14px;">No backtest run selected.</div>
+        </section>
+        <section>
+          <h2>Upcoming World Cup Games</h2>
+          <div class="actions" style="margin-top:0; margin-bottom:12px;">
+            <button id="refresh-fixtures" class="secondary" type="button">Refresh</button>
+          </div>
+          <div id="fixtures" class="muted">Loading fixtures...</div>
         </section>
       </div>
       <div class="stack">
@@ -272,6 +304,47 @@ def gui() -> HTMLResponse:
     </div>
   </main>
   <script>
+    const COUNTRY_TEAMS = [
+      'Afghanistan', 'Albania', 'Algeria', 'American Samoa', 'Andorra', 'Angola',
+      'Anguilla', 'Antigua and Barbuda', 'Argentina', 'Armenia', 'Aruba',
+      'Australia', 'Austria', 'Azerbaijan', 'Bahamas', 'Bahrain', 'Bangladesh',
+      'Barbados', 'Belarus', 'Belgium', 'Belize', 'Benin', 'Bermuda', 'Bhutan',
+      'Bolivia', 'Bosnia and Herzegovina', 'Botswana', 'Brazil',
+      'British Virgin Islands', 'Brunei', 'Bulgaria', 'Burkina Faso', 'Burundi',
+      'Cambodia', 'Cameroon', 'Canada', 'Cape Verde', 'Cayman Islands',
+      'Central African Republic', 'Chad', 'Chile', 'China', 'Chinese Taipei',
+      'Colombia', 'Comoros', 'Congo', 'Cook Islands', 'Costa Rica', 'Croatia',
+      'Cuba', 'Curacao', 'Cyprus', 'Czech Republic', 'Denmark', 'Djibouti',
+      'Dominica', 'Dominican Republic', 'DR Congo', 'Ecuador', 'Egypt',
+      'El Salvador', 'England', 'Equatorial Guinea', 'Eritrea', 'Estonia',
+      'Eswatini', 'Ethiopia', 'Faroe Islands', 'Fiji', 'Finland', 'France',
+      'Gabon', 'Gambia', 'Georgia', 'Germany', 'Ghana', 'Gibraltar', 'Greece',
+      'Grenada', 'Guam', 'Guatemala', 'Guinea', 'Guinea-Bissau', 'Guyana',
+      'Haiti', 'Honduras', 'Hong Kong', 'Hungary', 'Iceland', 'India',
+      'Indonesia', 'Iran', 'Iraq', 'Israel', 'Italy', 'Ivory Coast', 'Jamaica',
+      'Japan', 'Jordan', 'Kazakhstan', 'Kenya', 'Kosovo', 'Kuwait',
+      'Kyrgyzstan', 'Laos', 'Latvia', 'Lebanon', 'Lesotho', 'Liberia', 'Libya',
+      'Liechtenstein', 'Lithuania', 'Luxembourg', 'Macau', 'Madagascar',
+      'Malawi', 'Malaysia', 'Maldives', 'Mali', 'Malta', 'Mauritania',
+      'Mauritius', 'Mexico', 'Moldova', 'Mongolia', 'Montenegro', 'Montserrat',
+      'Morocco', 'Mozambique', 'Myanmar', 'Namibia', 'Nepal', 'Netherlands',
+      'New Caledonia', 'New Zealand', 'Nicaragua', 'Niger', 'Nigeria',
+      'North Korea', 'North Macedonia', 'Northern Ireland', 'Norway', 'Oman',
+      'Pakistan', 'Palestine', 'Panama', 'Papua New Guinea', 'Paraguay', 'Peru',
+      'Philippines', 'Poland', 'Portugal', 'Puerto Rico', 'Qatar', 'Romania',
+      'Russia', 'Rwanda', 'Saint Kitts and Nevis', 'Saint Lucia',
+      'Saint Vincent and the Grenadines', 'Samoa', 'San Marino',
+      'Sao Tome and Principe', 'Saudi Arabia', 'Scotland', 'Senegal', 'Serbia',
+      'Seychelles', 'Sierra Leone', 'Singapore', 'Slovakia', 'Slovenia',
+      'Solomon Islands', 'Somalia', 'South Africa', 'South Korea', 'South Sudan',
+      'Spain', 'Sri Lanka', 'Sudan', 'Suriname', 'Sweden', 'Switzerland',
+      'Syria', 'Tahiti', 'Tajikistan', 'Tanzania', 'Thailand', 'Timor-Leste',
+      'Togo', 'Tonga', 'Trinidad and Tobago', 'Tunisia', 'Turkey',
+      'Turkmenistan', 'Turks and Caicos Islands', 'Uganda', 'Ukraine',
+      'United Arab Emirates', 'United States', 'Uruguay', 'US Virgin Islands',
+      'Uzbekistan', 'Vanuatu', 'Venezuela', 'Vietnam', 'Wales', 'Yemen',
+      'Zambia', 'Zimbabwe'
+    ];
     const fmtPct = value => `${(value * 100).toFixed(1)}%`;
     const esc = value => String(value).replace(/[&<>"']/g, char => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -294,6 +367,13 @@ def gui() -> HTMLResponse:
       try {
         const rows = await api('/ratings');
         const sorted = rows.sort((a, b) => b.rating - a.rating);
+        const teamNames = Array.from(new Set([
+          ...COUNTRY_TEAMS,
+          ...sorted.map(row => row.team)
+        ])).sort((a, b) => a.localeCompare(b));
+        document.querySelector('#team-options').innerHTML = teamNames.map(team => `
+          <option value="${esc(team)}"></option>
+        `).join('');
         document.querySelector('#ratings').innerHTML = `
           <table>
             <thead><tr><th>Team</th><th>Rating</th></tr></thead>
@@ -323,6 +403,52 @@ def gui() -> HTMLResponse:
           </table>` : 'No backtest runs yet.';
       } catch (error) {
         renderError('#backtests', error);
+      }
+    }
+
+    async function loadFixtures() {
+      try {
+        const data = await api('/fixtures/summary?upcoming_limit=12&recent_limit=2');
+        const renderMatchRows = (rows, valueKey) => rows.map(row => `
+          <tr>
+            <td>${esc(row.date)}</td>
+            <td>${esc(row.home_team)} vs ${esc(row.away_team)}</td>
+            <td>${esc(row[valueKey] || '')}</td>
+            <td>${esc(row.venue || '')}</td>
+          </tr>
+        `).join('');
+        const renderCurrentRows = rows => rows.map(row => `
+          <tr>
+            <td>${esc(row.date)}</td>
+            <td>${esc(row.home_team)} vs ${esc(row.away_team)}</td>
+            <td>${esc(row.score || row.kickoff || row.status)}</td>
+            <td>${esc(row.venue || '')}</td>
+          </tr>
+        `).join('');
+        document.querySelector('#fixtures').innerHTML = `
+          <h3 style="margin:0 0 8px;">Current Games</h3>
+          ${data.current.length ? `
+          <table>
+            <thead><tr><th>Date</th><th>Match</th><th>Score</th><th>Venue</th></tr></thead>
+            <tbody>${renderCurrentRows(data.current)}</tbody>
+          </table>` : '<p class="muted">No games currently live.</p>'}
+
+          <h3 style="margin:18px 0 8px;">Last Two Results</h3>
+          ${data.recent_results.length ? `
+          <table>
+            <thead><tr><th>Date</th><th>Match</th><th>Score</th><th>Venue</th></tr></thead>
+            <tbody>${renderMatchRows(data.recent_results, 'score')}</tbody>
+          </table>` : '<p class="muted">No recent results found.</p>'}
+
+          <h3 style="margin:18px 0 8px;">Upcoming Games</h3>
+          ${data.upcoming.length ? `
+          <table>
+            <thead><tr><th>Date</th><th>Match</th><th>Kickoff</th><th>Venue</th></tr></thead>
+            <tbody>${renderMatchRows(data.upcoming, 'kickoff')}</tbody>
+          </table>` : '<p class="muted">No upcoming fixtures found.</p>'}
+          <p class="muted" style="margin:10px 0 0;">Source: FOX Sports schedule and scores pages. Last refreshed: ${esc(data.generated_at || '')}</p>`;
+      } catch (error) {
+        renderError('#fixtures', error);
       }
     }
 
@@ -380,8 +506,11 @@ def gui() -> HTMLResponse:
     });
 
     document.querySelector('#refresh-backtests').addEventListener('click', loadBacktests);
+    document.querySelector('#refresh-fixtures').addEventListener('click', loadFixtures);
     loadRatings();
     loadBacktests();
+    loadFixtures();
+    window.setInterval(loadFixtures, 30000);
   </script>
 </body>
 </html>
@@ -392,6 +521,38 @@ def gui() -> HTMLResponse:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/fixtures")
+def fixtures(limit: int = 12) -> list[dict[str, object]]:
+    try:
+        upcoming = fetch_upcoming_world_cup_fixtures(limit=max(1, min(limit, 50)))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not fetch fixtures: {exc}") from exc
+    return [fixture_to_dict(fixture) for fixture in upcoming]
+
+
+@app.get("/fixtures/summary")
+def fixture_summary(
+    upcoming_limit: int = 12,
+    recent_limit: int = 2,
+) -> dict[str, object]:
+    try:
+        summary = fetch_world_cup_fixture_summary(
+            upcoming_limit=max(1, min(upcoming_limit, 50)),
+            recent_limit=max(1, min(recent_limit, 10)),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not fetch fixtures: {exc}") from exc
+    timezone_name = getenv("WORLDCUP_ENGINE_TIMEZONE", "Africa/Cairo")
+    return {
+        "generated_at": datetime.now(ZoneInfo(timezone_name)).isoformat(),
+        "current": [fixture_to_dict(fixture) for fixture in summary["current"]],
+        "upcoming": [fixture_to_dict(fixture) for fixture in summary["upcoming"]],
+        "recent_results": [
+            fixture_to_dict(fixture) for fixture in summary["recent_results"]
+        ],
+    }
 
 
 @app.get("/predict")
@@ -528,5 +689,11 @@ def create_backtest(
         "accuracy": summary.accuracy,
         "log_loss": summary.log_loss,
         "brier_score": summary.brier_score,
+        "exact_score_accuracy": summary.exact_score_accuracy,
+        "top_3_scoreline_hit_rate": summary.top_3_scoreline_hit_rate,
+        "home_goals_mae": summary.home_goals_mae,
+        "away_goals_mae": summary.away_goals_mae,
+        "total_goals_mae": summary.total_goals_mae,
+        "scoreline_log_loss": summary.scoreline_log_loss,
         "calibration": summary.calibration,
     }

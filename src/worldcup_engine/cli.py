@@ -10,7 +10,12 @@ from sqlalchemy.orm import Session
 from worldcup_engine.backtest import run_backtest
 from worldcup_engine.config import get_config
 from worldcup_engine.db import SessionLocal, engine, init_db
-from worldcup_engine.ingest import ingest_csv, parse_bool
+from worldcup_engine.ingest import (
+    REAL_MATCHES_PATH,
+    download_real_results_csv,
+    ingest_csv,
+    parse_bool,
+)
 from worldcup_engine.models import Team
 from worldcup_engine.predict import latest_rating, predict_match
 
@@ -31,6 +36,15 @@ def parse_date_option(value: str | None, option_name: str) -> date | None:
         raise typer.BadParameter(
             f"{option_name} must be an ISO date like 2022-12-31"
         ) from exc
+
+
+@app.command()
+def download_data(output_path: Path = REAL_MATCHES_PATH) -> None:
+    """Download the real international-results CSV dataset."""
+    summary = download_real_results_csv(output_path)
+    typer.echo(f"Downloaded: {summary.url}")
+    typer.echo(f"Output: {summary.output_path}")
+    typer.echo(f"Bytes written: {summary.bytes_written}")
 
 
 @app.command()
@@ -83,7 +97,7 @@ def predict(
 
 @app.command()
 def backtest(
-    competition: str = typer.Option("World Cup", "--competition"),
+    competition: str = typer.Option("FIFA World Cup", "--competition"),
     from_date: str | None = typer.Option(None, "--from-date"),
     to_date: str | None = typer.Option(None, "--to-date"),
 ) -> None:
@@ -102,6 +116,13 @@ def backtest(
     typer.echo(f"Accuracy: {summary.accuracy * 100:.2f}%")
     typer.echo(f"Log loss: {summary.log_loss:.3f}")
     typer.echo(f"Brier score: {summary.brier_score:.3f}\n")
+    typer.echo("Scoreline metrics:")
+    typer.echo(f"Exact score accuracy: {summary.exact_score_accuracy * 100:.2f}%")
+    typer.echo(f"Top-3 scoreline hit rate: {summary.top_3_scoreline_hit_rate * 100:.2f}%")
+    typer.echo(f"Home goals MAE: {summary.home_goals_mae:.3f}")
+    typer.echo(f"Away goals MAE: {summary.away_goals_mae:.3f}")
+    typer.echo(f"Total goals MAE: {summary.total_goals_mae:.3f}")
+    typer.echo(f"Scoreline log loss: {summary.scoreline_log_loss:.3f}\n")
     typer.echo("Calibration:")
     for label, bucket in summary.calibration.items():
         typer.echo(

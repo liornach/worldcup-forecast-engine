@@ -10,6 +10,11 @@ from worldcup_engine.config import EngineConfig
 from worldcup_engine.ingest import normalize_team_name
 from worldcup_engine.models import Match, Prediction, Team, TeamRating
 from worldcup_engine.poisson import ScorelineProbability, model_scorelines
+from worldcup_engine.team_strength import (
+    TeamGoalProfile,
+    build_goal_model_state,
+    recent_goal_profile,
+)
 
 
 @dataclass(frozen=True)
@@ -86,12 +91,16 @@ def expected_goals_from_ratings(
     config: EngineConfig,
     home_recent: tuple[float, float] = (1.0, 1.0),
     away_recent: tuple[float, float] = (1.0, 1.0),
+    home_profile: TeamGoalProfile | None = None,
+    away_profile: TeamGoalProfile | None = None,
+    competition_baseline: float | None = None,
 ) -> tuple[float, float]:
     advantage = 0.0 if neutral_site else config.home_advantage
     home_diff = home_rating + advantage - away_rating
     away_diff = -home_diff
-    home_xg = config.base_goals * np.exp(config.elo_goal_scale * home_diff)
-    away_xg = config.base_goals * np.exp(config.elo_goal_scale * away_diff)
+    baseline = competition_baseline or config.base_goals
+    home_xg = baseline * np.exp(config.elo_goal_scale * home_diff)
+    away_xg = baseline * np.exp(config.elo_goal_scale * away_diff)
 
     home_attack, home_defense_allowed = home_recent
     away_attack, away_defense_allowed = away_recent
@@ -99,6 +108,35 @@ def expected_goals_from_ratings(
     recent_away = (away_attack + home_defense_allowed) / 2.0
     home_xg = (1 - config.recent_goal_weight) * home_xg + config.recent_goal_weight * recent_home
     away_xg = (1 - config.recent_goal_weight) * away_xg + config.recent_goal_weight * recent_away
+
+    if home_profile and away_profile:
+        tempo = (home_profile.tempo_multiplier + away_profile.tempo_multiplier) / 2.0
+        attack_defense_home = (
+            baseline
+            * home_profile.attack_rate
+            * away_profile.defense_rate
+            * (
+                (1.0 - config.tempo_weight)
+                + config.tempo_weight * tempo
+            )
+        )
+        attack_defense_away = (
+            baseline
+            * away_profile.attack_rate
+            * home_profile.defense_rate
+            * (
+                (1.0 - config.tempo_weight)
+                + config.tempo_weight * tempo
+            )
+        )
+        home_xg = (
+            (1.0 - config.attack_defense_weight) * home_xg
+            + config.attack_defense_weight * attack_defense_home
+        )
+        away_xg = (
+            (1.0 - config.attack_defense_weight) * away_xg
+            + config.attack_defense_weight * attack_defense_away
+        )
     return max(float(home_xg), 0.1), max(float(away_xg), 0.1)
 
 
@@ -120,6 +158,30 @@ def predict_match(
 
     home_rating = latest_rating(session, home_name, config)
     away_rating = latest_rating(session, away_name, config)
+    goal_state = build_goal_model_state(session)
+    competition_baseline = goal_state.baseline_goals(competition, config)
+    long_home_profile = goal_state.profile(home_name, config)
+    long_away_profile = goal_state.profile(away_name, config)
+    recent_home_profile = recent_goal_profile(session, home_name, config)
+    recent_away_profile = recent_goal_profile(session, away_name, config)
+    home_profile = TeamGoalProfile(
+        attack_rate=(long_home_profile.attack_rate + recent_home_profile.attack_rate) / 2.0,
+        defense_rate=(long_home_profile.defense_rate + recent_home_profile.defense_rate) / 2.0,
+        tempo_multiplier=(
+            long_home_profile.tempo_multiplier + recent_home_profile.tempo_multiplier
+        )
+        / 2.0,
+        sample_size=long_home_profile.sample_size + recent_home_profile.sample_size,
+    )
+    away_profile = TeamGoalProfile(
+        attack_rate=(long_away_profile.attack_rate + recent_away_profile.attack_rate) / 2.0,
+        defense_rate=(long_away_profile.defense_rate + recent_away_profile.defense_rate) / 2.0,
+        tempo_multiplier=(
+            long_away_profile.tempo_multiplier + recent_away_profile.tempo_multiplier
+        )
+        / 2.0,
+        sample_size=long_away_profile.sample_size + recent_away_profile.sample_size,
+    )
     expected_home, expected_away = expected_goals_from_ratings(
         home_rating,
         away_rating,
@@ -127,6 +189,9 @@ def predict_match(
         config,
         recent_goal_strength(session, home_name, config),
         recent_goal_strength(session, away_name, config),
+        home_profile=home_profile,
+        away_profile=away_profile,
+        competition_baseline=competition_baseline,
     )
     poisson_result = model_scorelines(
         expected_home,
